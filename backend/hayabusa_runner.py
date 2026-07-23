@@ -16,6 +16,7 @@ The primary CSV is always canonicalized to storage.output_csv(job_id)
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -26,6 +27,12 @@ from backend import config, storage
 from backend.models import HayabusaCommand, HayabusaParams
 
 logger = logging.getLogger(__name__)
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _strip_ansi(text: Optional[str]) -> str:
+    return _ANSI_RE.sub("", text or "").strip()
 
 # Applied to every subcommand.
 _BASE = ["-q", "-K", "-C"]
@@ -66,11 +73,24 @@ def _rules_config() -> str:
     return str(Path(config.RULES_DIR) / "config")
 
 
+def _output_for(job_id: str, command: HayabusaCommand) -> Path:
+    """Per-command output path so commands never overwrite each other's CSV.
+    csv-timeline keeps the canonical timeline.csv (used by the report + Q&A retrieval)."""
+    d = storage.output_dir(job_id)
+    if command == HayabusaCommand.search:
+        return d / "search.csv"
+    if command == HayabusaCommand.eid_metrics:
+        return d / "eid-metrics.csv"
+    if command == HayabusaCommand.logon_summary:
+        return d / "logon-summary"  # prefix; Hayabusa appends suffixes
+    return storage.output_csv(job_id)  # csv-timeline -> timeline.csv
+
+
 def _build_argv(job_id: str, params: HayabusaParams) -> list[str]:
     binary = str(config.HAYABUSA_BINARY)
     evtx_dir = str(storage.evtx_dir(job_id))
-    out_csv = str(storage.output_csv(job_id))
     cmd = params.command
+    out_csv = str(_output_for(job_id, cmd))
 
     if cmd == HayabusaCommand.csv_timeline:
         argv = [
@@ -85,8 +105,9 @@ def _build_argv(job_id: str, params: HayabusaParams) -> list[str]:
             "-p", "verbose",
             "-w", *_BASE, *_QUIET_ERRORS,
         ]
-        if params.min_level and params.min_level.lower() in _VALID_LEVELS:
-            argv += ["-m", params.min_level.lower()]
+        # NOTE: csv-timeline always captures the FULL timeline (no -m/min-level).
+        # Severity is applied as a Python "view" over this complete set, so detail
+        # and count questions (e.g. "details of event id 3") always see every row.
         if params.timeline_start:
             argv += ["--timeline-start", _fmt_date(params.timeline_start)]
         if params.timeline_end:
@@ -109,12 +130,11 @@ def _build_argv(job_id: str, params: HayabusaParams) -> list[str]:
         ]
 
     if cmd == HayabusaCommand.logon_summary:
-        # Writes two CSVs off a prefix; canonicalized afterward.
-        prefix = str(storage.output_dir(job_id) / "logon-summary")
+        # Writes two CSVs off the prefix (out_csv = ".../logon-summary").
         argv = [
             binary, "logon-summary",
             "-d", evtx_dir,
-            "-o", prefix,
+            "-o", out_csv,
             "-c", _rules_config(),
             *_BASE, *_QUIET_ERRORS,
         ]
@@ -136,23 +156,13 @@ def _build_argv(job_id: str, params: HayabusaParams) -> list[str]:
     raise ValueError(f"Unsupported command: {cmd}")
 
 
-def _canonicalize_output(job_id: str) -> Optional[Path]:
-    """
-    Ensure output/timeline.csv exists so the download endpoint + summarizer have
-    one path regardless of subcommand. Commands that write with an -o prefix
-    (logon-summary) leave their CSVs under a different name; copy the first here.
-    """
-    if storage.csv_exists(job_id):
-        return storage.output_csv(job_id)
-
-    produced = sorted(
-        p for p in storage.output_dir(job_id).glob("*.csv")
-        if p.name != storage.output_csv(job_id).name
-    )
-    if produced:
-        shutil.copyfile(produced[0], storage.output_csv(job_id))
-        return storage.output_csv(job_id)
-    return None
+def _resolve_output(job_id: str, command: HayabusaCommand) -> Optional[Path]:
+    """Return the CSV this command actually produced (its own file, not a shared one)."""
+    if command == HayabusaCommand.logon_summary:
+        produced = sorted(storage.output_dir(job_id).glob("logon-summary*.csv"))
+        return produced[0] if produced else None
+    primary = _output_for(job_id, command)
+    return primary if primary.exists() else None
 
 
 def run(job_id: str, params: HayabusaParams) -> RunResult:
@@ -177,20 +187,21 @@ def run(job_id: str, params: HayabusaParams) -> RunResult:
             False, "", f"Hayabusa binary not found at {config.HAYABUSA_BINARY}.", argv=argv
         )
 
-    csv_path = _canonicalize_output(job_id)
+    csv_path = _resolve_output(job_id, params.command)
     report_path = storage.output_report(job_id) if storage.report_exists(job_id) else None
-    success = proc.returncode == 0 and csv_path is not None
+    # A clean exit with no output is an EMPTY result (e.g. no logon events), not a failure.
+    success = proc.returncode == 0
 
     if not success:
         logger.warning(
             "Job %s scan failed (rc=%s): %s", job_id, proc.returncode,
-            (proc.stderr or proc.stdout or "").strip()[:500],
+            _strip_ansi(proc.stderr or proc.stdout)[:500],
         )
 
     return RunResult(
         success=success,
-        stdout=proc.stdout,
-        stderr=proc.stderr,
+        stdout=_strip_ansi(proc.stdout),
+        stderr=_strip_ansi(proc.stderr),
         csv_path=csv_path,
         report_path=report_path,
         argv=argv,

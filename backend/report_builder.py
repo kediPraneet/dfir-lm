@@ -171,7 +171,8 @@ def _recommendations(summary: dict) -> list[str]:
 # ── main ──────────────────────────────────────────────────────────────────────
 
 def build(job_id: str) -> bytes:
-    scan = db.latest_scan(job_id)
+    # Always report on the detection timeline, not a later narrow scan.
+    scan = db.latest_timeline_scan(job_id) or db.latest_scan(job_id)
     summary: dict = {}
     csv_path = None
     command = "analysis"

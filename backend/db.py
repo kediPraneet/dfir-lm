@@ -164,11 +164,7 @@ def list_jobs() -> list[dict[str, Any]]:
     return out
 
 
-def latest_scan(job_id: str) -> Optional[dict[str, Any]]:
-    with _connect() as conn:
-        row = conn.execute(
-            "SELECT * FROM scans WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,)
-        ).fetchone()
+def _hydrate_scan(row) -> Optional[dict[str, Any]]:
     if row is None:
         return None
     scan = dict(row)
@@ -176,3 +172,38 @@ def latest_scan(job_id: str) -> Optional[dict[str, Any]]:
     scan["summary"] = json.loads(scan["summary_json"]) if scan["summary_json"] else None
     scan.pop("summary_json", None)
     return scan
+
+
+def latest_scan(job_id: str) -> Optional[dict[str, Any]]:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM scans WHERE job_id = ? ORDER BY id DESC LIMIT 1", (job_id,)
+        ).fetchone()
+    return _hydrate_scan(row)
+
+
+def latest_timeline_scan(job_id: str) -> Optional[dict[str, Any]]:
+    """Most recent csv-timeline scan (may be severity/host filtered). Used for the report."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM scans WHERE job_id = ? AND command = 'csv-timeline' ORDER BY id DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+    return _hydrate_scan(row)
+
+
+def full_timeline_scan(job_id: str) -> Optional[dict[str, Any]]:
+    """Most recent UNFILTERED csv-timeline (no min_level / host / date filter). Questions
+    reason over this so a query never misses events that a prior filtered scan excluded."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM scans WHERE job_id = ? AND command = 'csv-timeline' ORDER BY id DESC",
+            (job_id,),
+        ).fetchall()
+    for row in rows:
+        scan = _hydrate_scan(row)
+        p = scan.get("params") or {}
+        if not p.get("min_level") and not p.get("include_computer") \
+                and not p.get("timeline_start") and not p.get("timeline_end"):
+            return scan
+    return None

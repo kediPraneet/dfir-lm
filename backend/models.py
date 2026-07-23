@@ -66,6 +66,7 @@ class ChatResponse(BaseModel):
     command: Optional[str] = None
     resolved_params: Optional[HayabusaParams] = None
     download_url: Optional[str] = None
+    download_full_url: Optional[str] = None
     report_url: Optional[str] = None
     scan_id: Optional[int] = None
     error: Optional[str] = None

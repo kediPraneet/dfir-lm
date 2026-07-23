@@ -129,6 +129,14 @@ def _execute_scan(job_id: str, params: HayabusaParams) -> dict:
     return {"result": result, "summary": summary, "scan_id": scan_id}
 
 
+def _last_filter(history: list) -> Optional[dict]:
+    """Most recent structured filter from a prior answer, for pronoun carryover."""
+    for m in reversed(history or []):
+        if m.get("role") == "assistant" and (m.get("meta") or {}).get("filter"):
+            return m["meta"]["filter"]
+    return None
+
+
 def _describe_params(p: HayabusaParams) -> str:
     bits = []
     if p.min_level:
@@ -214,7 +222,7 @@ async def analyze_job(job_id: str, body: AnalyzeRequest = AnalyzeRequest()):
         status=JobStatus.done,
         message="Scan complete.",
         download_url=f"/api/jobs/{job_id}/download",
-        report_url=f"/api/jobs/{job_id}/report" if storage.csv_exists(job_id) else None,
+        report_url=f"/api/jobs/{job_id}/report" if db.latest_timeline_scan(job_id) else None,
     )
 
 
@@ -249,13 +257,22 @@ async def chat(job_id: str, body: ChatRequest):
         db.add_message(job_id, "assistant", routed.clarification, {"intent": routed.intent})
         return ChatResponse(content=routed.clarification, intent=Intent(routed.intent))
 
-    # Question about existing results — no scan.
+    # Question about existing results — no scan. Reason over the full detection
+    # timeline (not a later narrow scan) and give the model the actual matching rows.
     if routed.intent == "ask":
-        summary = last.get("summary") if last else None
+        # Questions must reason over the COMPLETE detection set, never a prior filtered scan.
+        base = db.full_timeline_scan(job_id)
+        if base is None:
+            # No unfiltered timeline yet — run one (all severities) so queries are complete.
+            _execute_scan(job_id, HayabusaParams(command=HayabusaCommand.csv_timeline))
+            base = db.full_timeline_scan(job_id)
+        csv_path = base.get("csv_path") if base else None
+        summary = summarizer.summarize(csv_path, "csv-timeline") if csv_path else None
         history = db.get_messages(job_id)
-        answer = llm_agent.answer_question(message, summary, history)
-        db.add_message(job_id, "assistant", answer, {"intent": "ask"})
-        return ChatResponse(content=answer, intent=Intent.ask)
+        prev_filter = _last_filter(history)
+        res = llm_agent.answer_query(message, csv_path, summary, history, prev_filter)
+        db.add_message(job_id, "assistant", res["text"], {"intent": "ask", "filter": res["filter"]})
+        return ChatResponse(content=res["text"], intent=Intent.ask)
 
     # scan or refine — run Hayabusa.
     params = routed.params
@@ -270,22 +287,42 @@ async def chat(job_id: str, body: ChatRequest):
             command=params.command.value, resolved_params=params,
         )
 
-    # No dead-ends: if a severity-filtered timeline found nothing, auto-broaden to
-    # all levels so an unknown/quiet client's logs still yield a picture.
-    prefix = ""
-    empty = not ex["summary"] or ex["summary"].get("total_events", 0) == 0
-    if (empty and params.command == HayabusaCommand.csv_timeline and params.min_level):
-        broadened = params.model_copy(update={"min_level": None})
-        ex2 = _execute_scan(job_id, broadened)
-        if ex2["result"].success:
-            params, ex = broadened, ex2
-            prefix = f"No detections at **{routed.params.min_level}** severity, so I broadened to all levels.\n\n"
+    # Empty result (clean exit, no rows) — give a command-appropriate message, not a "failure".
+    if ex["summary"] is None:
+        empty_msg = {
+            "logon-summary": "No logon or logoff events were found in the supplied logs.",
+            "eid-metrics": "No events were found to tabulate.",
+            "search": (f'No events matched "{params.keyword}".' if params.keyword else "No events matched."),
+            "csv-timeline": "No detections fired across any severity for the supplied logs.",
+        }.get(params.command.value, "No results were produced for this query.")
+        content = f"Ran **{params.command.value}**. {empty_msg}"
+        db.add_message(job_id, "assistant", content, {"intent": routed.intent})
+        return ChatResponse(content=content, intent=Intent(routed.intent),
+                            command=params.command.value, resolved_params=params)
 
-    content = prefix + f"Ran **{params.command.value}** ({_describe_params(params)}).\n\n{_short_readout(ex['summary'])}"
-    has_report = storage.csv_exists(job_id)
+    # csv-timeline captures the FULL timeline; a requested severity is an EXACT-tier *view*
+    # over it (the "shown" subset for reference). The complete data stays available via the
+    # full-timeline download and for every follow-up question.
+    prefix = ""
+    readout_summary = ex["summary"]  # full timeline summary
+    if params.command == HayabusaCommand.csv_timeline and params.min_level and ex["result"].csv_path:
+        view = summarizer.summarize(str(ex["result"].csv_path), "csv-timeline", exact_level=params.min_level)
+        total_all = (ex["summary"] or {}).get("total_events", 0)
+        if view.get("total_events", 0) > 0:
+            prefix = f"Showing **{params.min_level}** severity ({view['total_events']} of {total_all} total detections).\n\n"
+            readout_summary = view
+        else:
+            prefix = (f"No **{params.min_level}** severity detections. "
+                      f"Showing the full picture ({total_all} detections across all severities).\n\n")
+
+    content = prefix + f"Ran **{params.command.value}** ({_describe_params(params)}).\n\n{_short_readout(readout_summary)}"
+    has_report = db.latest_timeline_scan(job_id) is not None
+    # When a severity view was applied, offer both the shown subset and the full timeline.
+    filtered_view = params.command == HayabusaCommand.csv_timeline and bool(params.min_level)
+    dl_full = f"/api/jobs/{job_id}/download?full=1" if filtered_view else None
     db.add_message(job_id, "assistant", content, {
         "intent": routed.intent, "scan_id": ex["scan_id"],
-        "download": True, "report": has_report,
+        "download": True, "download_full": bool(dl_full), "report": has_report,
     })
     return ChatResponse(
         content=content,
@@ -293,7 +330,8 @@ async def chat(job_id: str, body: ChatRequest):
         command=params.command.value,
         resolved_params=params,
         download_url=f"/api/jobs/{job_id}/download",
-        report_url=f"/api/jobs/{job_id}/report" if storage.csv_exists(job_id) else None,
+        download_full_url=dl_full,
+        report_url=f"/api/jobs/{job_id}/report" if db.latest_timeline_scan(job_id) else None,
         scan_id=ex["scan_id"],
     )
 
@@ -330,20 +368,58 @@ async def get_job(job_id: str):
     return JobResponse(job_id=job_id, status=JobStatus.pending)
 
 
+_CSV_LVL_RANK = {"informational": 0, "info": 0, "low": 1, "medium": 2, "med": 2,
+                 "high": 3, "critical": 4, "crit": 4}
+
+
+_CSV_LVL_NORM = {"informational": "informational", "info": "informational", "low": "low",
+                 "medium": "medium", "med": "medium", "high": "high", "critical": "critical", "crit": "critical"}
+
+
+def _filter_csv_exact_level(path: Path, level: str) -> bytes:
+    """Return CSV bytes containing ONLY rows of exactly `level` severity (the shown view)."""
+    import io
+    import csv as _csv
+    want = _CSV_LVL_NORM.get((level or "").lower())
+    with path.open(newline="", encoding="utf-8", errors="replace") as fh:
+        rows = list(_csv.reader(fh))
+    if not rows or want is None:
+        return path.read_bytes()
+    header = rows[0]
+    try:
+        li = header.index("Level")
+    except ValueError:
+        return path.read_bytes()
+    out = io.StringIO()
+    w = _csv.writer(out)
+    w.writerow(header)
+    for r in rows[1:]:
+        if len(r) > li and _CSV_LVL_NORM.get(r[li].strip().lower()) == want:
+            w.writerow(r)
+    return out.getvalue().encode("utf-8")
+
+
 @app.get("/api/jobs/{job_id}/download")
-async def download_csv(job_id: str):
-    """Return the timeline CSV file."""
+async def download_csv(job_id: str, full: bool = False):
+    """CSV of the most recent scan. For a severity-filtered csv-timeline view, the default
+    download matches what's shown; pass ?full=1 for the complete timeline."""
     _job_must_exist(job_id)
 
-    if not storage.csv_exists(job_id):
+    scan = db.latest_scan(job_id)
+    csv_path = Path(scan["csv_path"]) if scan and scan.get("csv_path") else None
+    if not csv_path or not csv_path.exists():
         raise HTTPException(status_code=404, detail="CSV not ready. Run analyze first.")
 
-    csv_bytes = storage.read_csv_bytes(job_id)
+    min_level = (scan.get("params") or {}).get("min_level")
+    if (not full) and scan.get("command") == "csv-timeline" and min_level:
+        data, tag = _filter_csv_exact_level(csv_path, min_level), f"-{min_level}"
+    else:
+        data, tag = csv_path.read_bytes(), ""
 
     return Response(
-        content=csv_bytes,
+        content=data,
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="timeline-{job_id}.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="timeline-{job_id[:8]}{tag}.csv"'},
     )
 
 
@@ -388,10 +464,10 @@ async def download_report(job_id: str):
     """Generate and return the structured analysis report (built from the scan output)."""
     _job_must_exist(job_id)
 
-    if not storage.csv_exists(job_id):
+    if not db.latest_timeline_scan(job_id):
         raise HTTPException(
             status_code=404,
-            detail="No analysis output is available yet. Run an analysis first.",
+            detail="No detection timeline is available yet. Run an analysis first.",
         )
 
     report_bytes = report_builder.build(job_id)

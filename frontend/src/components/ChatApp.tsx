@@ -15,6 +15,7 @@ interface Msg {
   role: Role;
   content: string;
   downloadUrl?: string | null;
+  fullDownloadUrl?: string | null;
   reportUrl?: string | null;
   pending?: boolean;
 }
@@ -84,10 +85,11 @@ export default function ChatApp() {
       const res = await fetch(`${API}/api/jobs/${id}/messages`);
       if (!res.ok) throw new Error("not found");
       const data = await res.json();
-      const msgs: Msg[] = (data.messages || []).map((m: { role: Role; content: string; meta?: { download?: boolean; report?: boolean } }) => ({
+      const msgs: Msg[] = (data.messages || []).map((m: { role: Role; content: string; meta?: { download?: boolean; download_full?: boolean; report?: boolean } }) => ({
         role: m.role,
         content: m.content,
         downloadUrl: m.meta?.download ? `${API}/api/jobs/${id}/download` : null,
+        fullDownloadUrl: m.meta?.download_full ? `${API}/api/jobs/${id}/download?full=1` : null,
         reportUrl: m.meta?.report ? `${API}/api/jobs/${id}/report` : null,
       }));
       setJobId(id);
@@ -206,6 +208,7 @@ export default function ChatApp() {
           role: "assistant",
           content: data.content,
           downloadUrl: data.download_url ? `${API}${data.download_url}` : null,
+          fullDownloadUrl: data.download_full_url ? `${API}${data.download_full_url}` : null,
           reportUrl: data.report_url ? `${API}${data.report_url}` : null,
         };
         return next;
@@ -277,7 +280,16 @@ export default function ChatApp() {
                                 download
                                 className="inline-flex items-center gap-1.5 rounded-lg bg-neutral-100 px-3 py-1.5 text-xs font-medium text-neutral-900 hover:bg-white"
                               >
-                                <FileText className="h-3.5 w-3.5" /> Download CSV
+                                <FileText className="h-3.5 w-3.5" /> {m.fullDownloadUrl ? "Download shown" : "Download CSV"}
+                              </a>
+                            )}
+                            {m.fullDownloadUrl && (
+                              <a
+                                href={m.fullDownloadUrl}
+                                download
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-neutral-600 px-3 py-1.5 text-xs font-medium text-neutral-300 hover:bg-neutral-800"
+                              >
+                                <FileText className="h-3.5 w-3.5" /> Download full timeline
                               </a>
                             )}
                             {m.reportUrl && (
