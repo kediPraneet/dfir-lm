@@ -22,6 +22,10 @@ hayabusa*
 .~*
 config/critical_systems.txt
 
+# ...but the backend runner module is application source, not a build artifact.
+# The `hayabusa*` glob above would otherwise silently un-committable it.
+!backend/hayabusa_runner.py
+
 # These only apply outside of frontend/
 *.evtx
 /src/**/*.json

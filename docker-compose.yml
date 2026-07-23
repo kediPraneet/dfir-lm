@@ -14,8 +14,11 @@ services:
       - RULES_DIR=/app/rules
       - JOBS_DIR=/app/jobs
       - CORS_ORIGINS=http://localhost:3000
-      # Gemini API key — set in .env file (copy .env.example → .env)
-      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      # Self-hosted model endpoint — set in .env (copy .env.example → .env).
+      # Policy: the model must be one we host (no third-party LLM SaaS).
+      - LLM_PROVIDER=${LLM_PROVIDER:-local}
+      - OLLAMA_URL=${OLLAMA_URL:-}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-gemma3:27b}
     restart: unless-stopped
 
   # ── Frontend: Next.js ─────────────────────────────────────────────────────────

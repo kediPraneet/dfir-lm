@@ -23,3 +23,6 @@ SCAN_TIMEOUT_SECONDS = int(os.environ.get("SCAN_TIMEOUT_SECONDS", 1800))
 
 # CORS — comma-separated list of allowed origins
 CORS_ORIGINS = os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(",")
+
+# SQLite conversation memory. Lives under JOBS_DIR (gitignored, survives restarts).
+DB_PATH = Path(os.environ.get("DB_PATH", str(JOBS_DIR / "agent.db")))

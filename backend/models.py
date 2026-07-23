@@ -44,3 +44,34 @@ class JobResponse(BaseModel):
     download_url: Optional[str] = None
     report_url: Optional[str] = None
     error: Optional[str] = None
+
+
+class Intent(str, Enum):
+    scan = "scan"
+    refine = "refine"
+    ask = "ask"
+    unclear = "unclear"
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., description="The analyst's chat message.")
+
+
+class ChatResponse(BaseModel):
+    """One assistant turn in a job's conversation."""
+    role: str = "assistant"
+    content: str
+    intent: Intent
+    # Populated when the turn ran a scan.
+    command: Optional[str] = None
+    resolved_params: Optional[HayabusaParams] = None
+    download_url: Optional[str] = None
+    report_url: Optional[str] = None
+    scan_id: Optional[int] = None
+    error: Optional[str] = None
+
+
+class Message(BaseModel):
+    role: str
+    content: str
+    created_at: Optional[str] = None
