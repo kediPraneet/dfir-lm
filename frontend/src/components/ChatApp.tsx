@@ -17,6 +17,7 @@ interface Msg {
   downloadUrl?: string | null;
   fullDownloadUrl?: string | null;
   reportUrl?: string | null;
+  fullReportUrl?: string | null;
   pending?: boolean;
 }
 
@@ -85,12 +86,15 @@ export default function ChatApp() {
       const res = await fetch(`${API}/api/jobs/${id}/messages`);
       if (!res.ok) throw new Error("not found");
       const data = await res.json();
-      const msgs: Msg[] = (data.messages || []).map((m: { role: Role; content: string; meta?: { download?: boolean; download_full?: boolean; report?: boolean } }) => ({
+      const msgs: Msg[] = (data.messages || []).map((m: { role: Role; content: string; meta?: { download?: boolean; download_full?: boolean; report?: boolean; report_level?: string | null } }) => ({
         role: m.role,
         content: m.content,
         downloadUrl: m.meta?.download ? `${API}/api/jobs/${id}/download` : null,
         fullDownloadUrl: m.meta?.download_full ? `${API}/api/jobs/${id}/download?full=1` : null,
-        reportUrl: m.meta?.report ? `${API}/api/jobs/${id}/report` : null,
+        reportUrl: m.meta?.report
+          ? `${API}/api/jobs/${id}/report${m.meta?.report_level ? `?level=${m.meta.report_level}` : ""}`
+          : null,
+        fullReportUrl: m.meta?.report && m.meta?.report_level ? `${API}/api/jobs/${id}/report` : null,
       }));
       setJobId(id);
       setMessages(msgs);
@@ -210,6 +214,7 @@ export default function ChatApp() {
           downloadUrl: data.download_url ? `${API}${data.download_url}` : null,
           fullDownloadUrl: data.download_full_url ? `${API}${data.download_full_url}` : null,
           reportUrl: data.report_url ? `${API}${data.report_url}` : null,
+          fullReportUrl: data.report_full_url ? `${API}${data.report_full_url}` : null,
         };
         return next;
       });
@@ -299,7 +304,17 @@ export default function ChatApp() {
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
                               >
-                                <ExternalLink className="h-3.5 w-3.5" /> View Report
+                                <ExternalLink className="h-3.5 w-3.5" /> {m.fullReportUrl ? "View report (shown)" : "View Report"}
+                              </a>
+                            )}
+                            {m.fullReportUrl && (
+                              <a
+                                href={m.fullReportUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-700 px-3 py-1.5 text-xs font-medium text-blue-300 hover:bg-blue-950/40"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" /> View full report
                               </a>
                             )}
                           </div>

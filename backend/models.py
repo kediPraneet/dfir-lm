@@ -68,6 +68,7 @@ class ChatResponse(BaseModel):
     download_url: Optional[str] = None
     download_full_url: Optional[str] = None
     report_url: Optional[str] = None
+    report_full_url: Optional[str] = None
     scan_id: Optional[int] = None
     error: Optional[str] = None
 

@@ -317,12 +317,21 @@ async def chat(job_id: str, body: ChatRequest):
 
     content = prefix + f"Ran **{params.command.value}** ({_describe_params(params)}).\n\n{_short_readout(readout_summary)}"
     has_report = db.latest_timeline_scan(job_id) is not None
-    # When a severity view was applied, offer both the shown subset and the full timeline.
+    # When a severity view was applied, offer both the shown subset and the full timeline —
+    # for the CSV and the report alike.
     filtered_view = params.command == HayabusaCommand.csv_timeline and bool(params.min_level)
     dl_full = f"/api/jobs/{job_id}/download?full=1" if filtered_view else None
+    if has_report and filtered_view:
+        report_shown = f"/api/jobs/{job_id}/report?level={params.min_level}"
+        report_full = f"/api/jobs/{job_id}/report"
+    elif has_report:
+        report_shown, report_full = f"/api/jobs/{job_id}/report", None
+    else:
+        report_shown, report_full = None, None
     db.add_message(job_id, "assistant", content, {
         "intent": routed.intent, "scan_id": ex["scan_id"],
-        "download": True, "download_full": bool(dl_full), "report": has_report,
+        "download": True, "download_full": bool(dl_full),
+        "report": has_report, "report_level": params.min_level if filtered_view else None,
     })
     return ChatResponse(
         content=content,
@@ -331,7 +340,8 @@ async def chat(job_id: str, body: ChatRequest):
         resolved_params=params,
         download_url=f"/api/jobs/{job_id}/download",
         download_full_url=dl_full,
-        report_url=f"/api/jobs/{job_id}/report" if db.latest_timeline_scan(job_id) else None,
+        report_url=report_shown,
+        report_full_url=report_full,
         scan_id=ex["scan_id"],
     )
 
@@ -460,8 +470,9 @@ async def create_job_from_directory(body: DirectoryRequest):
 
 
 @app.get("/api/jobs/{job_id}/report")
-async def download_report(job_id: str):
-    """Generate and return the structured analysis report (built from the scan output)."""
+async def download_report(job_id: str, level: Optional[str] = None):
+    """Structured analysis report. Default = full timeline; ?level=high scopes it to that
+    severity tier (the client-facing 'shown' report, mirroring the shown CSV)."""
     _job_must_exist(job_id)
 
     if not db.latest_timeline_scan(job_id):
@@ -470,12 +481,13 @@ async def download_report(job_id: str):
             detail="No detection timeline is available yet. Run an analysis first.",
         )
 
-    report_bytes = report_builder.build(job_id)
+    report_bytes = report_builder.build(job_id, exact_level=level)
+    tag = f"-{level}" if level else ""
 
     return Response(
         content=report_bytes,
         media_type="text/html",
-        headers={"Content-Disposition": f'inline; filename="report-{job_id[:8]}.html"'},
+        headers={"Content-Disposition": f'inline; filename="report-{job_id[:8]}{tag}.html"'},
     )
 
 

@@ -170,7 +170,9 @@ def _recommendations(summary: dict) -> list[str]:
 
 # ── main ──────────────────────────────────────────────────────────────────────
 
-def build(job_id: str) -> bytes:
+def build(job_id: str, exact_level: Optional[str] = None) -> bytes:
+    """Build the report over the full detection timeline, or (exact_level set) over just
+    that one severity tier — the client-facing 'shown' report mirroring the shown CSV."""
     # Always report on the detection timeline, not a later narrow scan.
     scan = db.latest_timeline_scan(job_id) or db.latest_scan(job_id)
     summary: dict = {}
@@ -182,19 +184,26 @@ def build(job_id: str) -> bytes:
         csv_path = scan.get("csv_path")
         created = scan.get("created_at", "")
         summary = scan.get("summary") or {}
-    if not summary and csv_path:
+    tier = _norm(exact_level) if exact_level else None
+    # A tier view recomputes the summary + rows for just that severity.
+    if csv_path and tier:
+        summary = summarizer.summarize(csv_path, command, exact_level=tier)
+    elif not summary and csv_path:
         summary = summarizer.summarize(csv_path, command)
 
     n_files = len(storage.list_evtx_files(job_id))
     rows = _read_rows(csv_path)
+    if tier:
+        rows = [r for r in rows if _norm(r.get("Level", "")) == tier]
     ref = job_id[:8].upper()
+    scope = f"{tier.capitalize()} severity view" if tier else "Full detection timeline"
     tr = summary.get("time_range") or {}
     span = ""
     if tr.get("start"):
         span = f"{tr['start']} to {tr.get('end') or tr['start']}"
 
-    # detailed table
-    detail = _priority_rows(rows)
+    # detailed table: for a tier view show that tier's rows; otherwise critical/high priority.
+    detail = [(tier, r) for r in rows[:120]] if tier else _priority_rows(rows)
     detail_html = ""
     for lvl, r in detail:
         detail_html += (
@@ -239,7 +248,7 @@ def build(job_id: str) -> bytes:
     )
 
     return _document(
-        ref=ref, created=created, n_files=n_files, span=span, command=command,
+        ref=ref, created=created, n_files=n_files, span=span, command=command, scope=scope,
         exec_summary=_exec_summary(summary, n_files),
         stat_cards=stat_cards,
         severity_bars=_severity_bars(summary),
@@ -343,6 +352,7 @@ def _document(**k: Any) -> str:
       <div><span>Reference</span><b>{k['ref']}</b></div>
       <div><span>Date of analysis</span><b>{_esc(k['created']) or 'Not recorded'}</b></div>
       <div><span>Log files reviewed</span><b>{k['n_files']}</b></div>
+      <div><span>Scope</span><b>{_esc(k['scope'])}</b></div>
       <div><span>Period covered</span><b>{_esc(k['span']) or 'Not available'}</b></div>
     </div>
   </header>
