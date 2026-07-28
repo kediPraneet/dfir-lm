@@ -33,4 +33,4 @@ config/critical_systems.txt
 /src/**/*.css
 /src/**/*.txt
 !contributors.txt
-!LICENSE.txt
+!LICENSE.txtttx-final-cluster/
