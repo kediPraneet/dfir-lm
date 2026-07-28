@@ -33,4 +33,7 @@ config/critical_systems.txt
 /src/**/*.css
 /src/**/*.txt
 !contributors.txt
-!LICENSE.txtttx-final-cluster/
+!LICENSE.txt
+
+# stray local scratch dir (its own git repo) — never track
+ttx-final-cluster/
