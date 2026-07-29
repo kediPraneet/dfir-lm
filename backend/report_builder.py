@@ -339,7 +339,15 @@ def _document(**k: Any) -> str:
     .cols {{ grid-template-columns:1fr; gap:22px; }}
     .stats {{ flex-wrap:wrap; }} .stat {{ min-width:44%; }}
   }}
-  @media print {{ body {{ background:#fff; }} .sheet {{ box-shadow:none; margin:0; max-width:100%; }} }}
+  @media print {{
+    /* margin:0 leaves no room for the browser's own date/title/URL header+footer, so
+       Save-as-PDF comes out clean. Content keeps its own padding for breathing room. */
+    @page {{ margin: 0; }}
+    body {{ background:#fff; }}
+    .sheet {{ box-shadow:none; margin:0; max-width:100%; }}
+    .body {{ padding-top: 8mm; padding-bottom: 12mm; }}
+    section {{ page-break-inside: avoid; }}
+  }}
 </style>
 </head>
 <body>
